@@ -60,10 +60,18 @@ public class ChatActivity extends Activity {
     private final Handler h = new Handler();
     private boolean auto, narrate, typingShown, resumeAuto;
     private TextToSpeech tts;
+    private NaturalVoice nv;
+    private boolean nvLoading, demoWhenReady;
     private boolean ttsReady, speakLastWhenReady;
     private int gen, speakingIndex = -1, animateFrom, dirty, bubbleMaxW;
     /** word being spoken, as offsets inside items[speakingIndex] (-1 = none) */
     private int wordStart = -1, wordEnd = -1, chunkOffset;
+    private boolean wordHi = true;
+    /** Android TTS reports words when it synthesizes them, ahead of playback: per utterance we keep
+     *  {sampleRate, playbackStartUptime} and schedule each word at start + frame / sampleRate. */
+    private final java.util.HashMap<String, long[]> uttClock = new java.util.HashMap<String, long[]>();
+    private final java.util.HashMap<String, ArrayList<int[]>> pendingWords = new java.util.HashMap<String, ArrayList<int[]>>();
+    private static final Object WORD_TOKEN = new Object();
     private int wpm, ratePct, fontSp;
 
     private final Runnable autoStep = new Runnable() {
@@ -92,6 +100,7 @@ public class ChatActivity extends Activity {
         ratePct = Ui.prefs(this).getInt("rate", 100);
         fontSp = Ui.prefs(this).getInt("font", 17);
         narrate = Ui.prefs(this).getBoolean("narrate", false);
+        wordHi = Ui.prefs(this).getBoolean("wordHi", true);
         resumeAuto = state != null && state.getBoolean("auto");
         Ui.bars(this, Ui.HEADER);
         computeBubbleWidth();
@@ -132,6 +141,7 @@ public class ChatActivity extends Activity {
             tts.stop();
             tts.shutdown();
         }
+        if (nv != null) nv.shutdown();
         super.onDestroy();
     }
 
@@ -549,7 +559,12 @@ public class ChatActivity extends Activity {
     // ---------------------------------------------------------------- narration
 
     private void initTts() {
-        if (tts != null) return;
+        if (tts != null || nv != null || nvLoading) return;
+        NaturalVoice.V v = NaturalVoice.selected(this);
+        if (v != null) {
+            startNatural(v);
+            return;
+        }
         tts = new TextToSpeech(getApplicationContext(), new TextToSpeech.OnInitListener() {
             @Override
             public void onInit(final int status) {
@@ -560,6 +575,85 @@ public class ChatActivity extends Activity {
                 });
             }
         });
+    }
+
+    /** Loads the local neural voice in the background, then narrates with it. */
+    private void startNatural(final NaturalVoice.V v) {
+        nvLoading = true;
+        updateHeader();
+        final NaturalVoice.Listener l = new NaturalVoice.Listener() {
+            public void onStart(String id) {
+                uttStart(id);
+            }
+
+            public void onRange(String id, int start, int end) {
+                wordRange(id, start, end);
+            }
+
+            public void onDone(String id) {
+                uttDone(id);
+            }
+        };
+        new Thread(new Runnable() {
+            public void run() {
+                NaturalVoice n = null;
+                String err = null;
+                try {
+                    n = new NaturalVoice(getApplicationContext(), v, l);
+                } catch (Throwable t) {
+                    err = t.getMessage() == null ? t.toString() : t.getMessage();
+                }
+                final NaturalVoice fn = n;
+                final String fe = err;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        nvLoading = false;
+                        if (fn == null) {
+                            Toast.makeText(ChatActivity.this, "Voz natural falhou (" + fe + "). Usando a voz do Android.",
+                                    Toast.LENGTH_LONG).show();
+                            Ui.prefs(ChatActivity.this).edit().putBoolean("natural", false).apply();
+                            initTts();
+                            return;
+                        }
+                        if (isFinishing()) {
+                            fn.shutdown();
+                            return;
+                        }
+                        nv = fn;
+                        nv.setRate(ratePct / 100f);
+                        ttsReady = true;
+                        if (demoWhenReady) {
+                            demoWhenReady = false;
+                            gen++;
+                            nv.speak("Olá! Esta é a minha voz. Vamos ler juntos?", true, "demo");
+                        } else if (speakLastWhenReady && narrate) {
+                            speakLastWhenReady = false;
+                            speakLastOrContinue();
+                        }
+                        updateHeader();
+                    }
+                });
+            }
+        }, "voice-load").start();
+    }
+
+    /** Drops the current engine so initTts() can start the chosen one. */
+    private void resetEngine() {
+        stopSpeaking();
+        if (tts != null) {
+            tts.shutdown();
+            tts = null;
+        }
+        if (nv != null) {
+            nv.shutdown();
+            nv = null;
+        }
+        ttsReady = false;
+    }
+
+    private void say(String text, boolean flush, String id) {
+        if (nv != null) nv.speak(text, flush, id);
+        else if (tts != null) tts.speak(text, flush ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, null, id);
     }
 
     private void ttsInit(int status) {
@@ -591,9 +685,20 @@ public class ChatActivity extends Activity {
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
             @Override
             public void onStart(final String id) {
+                final long now = android.os.SystemClock.uptimeMillis();
                 h.post(new Runnable() {
                     public void run() {
+                        clockStart(id, now);
                         uttStart(id);
+                    }
+                });
+            }
+
+            // API 24: audio format of the utterance, needed to turn frames into time
+            public void onBeginSynthesis(final String id, final int sampleRate, int format, int channels) {
+                h.post(new Runnable() {
+                    public void run() {
+                        clock(id)[0] = sampleRate;
                     }
                 });
             }
@@ -617,10 +722,10 @@ public class ChatActivity extends Activity {
             }
 
             // UtteranceProgressListener.onRangeStart (API 26): the engine is about to say text[start, end)
-            public void onRangeStart(final String id, final int start, final int end, int frame) {
+            public void onRangeStart(final String id, final int start, final int end, final int frame) {
                 h.post(new Runnable() {
                     public void run() {
-                        wordRange(id, start, end);
+                        scheduleWord(id, start, end, frame);
                     }
                 });
             }
@@ -670,8 +775,11 @@ public class ChatActivity extends Activity {
     }
 
     private void speakRange(int from, int to) {
-        if (tts == null || !ttsReady) return;
+        if (!ttsReady || (tts == null && nv == null)) return;
         gen++;
+        h.removeCallbacksAndMessages(WORD_TOKEN);
+        uttClock.clear();
+        pendingWords.clear();
         int max = Math.max(200, TextToSpeech.getMaxSpeechInputLength() - 50);
         boolean first = true;
         for (int i = from; i < to; i++) {
@@ -684,11 +792,13 @@ public class ChatActivity extends Activity {
                 int off = t.indexOf(c, at);
                 if (off < 0) off = at;
                 at = off + c.length();
-                tts.speak(c, first ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, null,
-                        gen + ":" + i + ":" + (last ? 1 : 0) + ":" + off);
+                say(c, first, gen + ":" + i + ":" + (last ? 1 : 0) + ":" + off);
                 first = false;
             }
-            if (items[i].charAt(0) == 'H' && i < to - 1) tts.playSilentUtterance(450, TextToSpeech.QUEUE_ADD, "pause");
+            if (items[i].charAt(0) == 'H' && i < to - 1) {
+                if (nv != null) nv.silence(450);
+                else tts.playSilentUtterance(450, TextToSpeech.QUEUE_ADD, "pause");
+            }
         }
     }
 
@@ -705,7 +815,41 @@ public class ChatActivity extends Activity {
         return out;
     }
 
+    private long[] clock(String id) {
+        long[] c = uttClock.get(id);
+        if (c == null) uttClock.put(id, c = new long[]{0, 0});
+        return c;
+    }
+
+    private void clockStart(String id, long uptime) {
+        clock(id)[1] = uptime;
+        ArrayList<int[]> pend = pendingWords.remove(id);
+        if (pend != null) for (int[] w : pend) scheduleWord(id, w[0], w[1], w[2]);
+    }
+
+    private void scheduleWord(final String id, final int start, final int end, int frame) {
+        if (!wordHi) return;
+        long[] c = clock(id);
+        if (c[0] <= 0 || frame < 0) { // engine gave no timing: highlight right away
+            wordRange(id, start, end);
+            return;
+        }
+        if (c[1] == 0) { // audio not playing yet: wait for onStart
+            ArrayList<int[]> l = pendingWords.get(id);
+            if (l == null) pendingWords.put(id, l = new ArrayList<int[]>());
+            l.add(new int[]{start, end, frame});
+            return;
+        }
+        long at = c[1] + frame * 1000L / c[0];
+        h.postAtTime(new Runnable() {
+            public void run() {
+                wordRange(id, start, end);
+            }
+        }, WORD_TOKEN, at);
+    }
+
     private void wordRange(String id, int start, int end) {
+        if (!wordHi) return;
         int[] p = parseId(id);
         if (p == null || p[0] != gen || p[1] != speakingIndex || items == null) return;
         int len = items[speakingIndex].length() - 1;
@@ -733,7 +877,11 @@ public class ChatActivity extends Activity {
 
     private void stopSpeaking() {
         gen++;
+        h.removeCallbacksAndMessages(WORD_TOKEN);
+        uttClock.clear();
+        pendingWords.clear();
         if (tts != null) tts.stop();
+        if (nv != null) nv.stop();
         speakingIndex = -1;
         wordStart = wordEnd = -1;
         refreshHighlights();
@@ -755,7 +903,7 @@ public class ChatActivity extends Activity {
         voiceIcon.setType(on ? Icon.VOLUME : Icon.MUTE);
         voiceIcon.setColor(on ? Ui.ACCENT : Ui.SUB);
         if (on) {
-            if (tts == null) {
+            if (tts == null && nv == null) {
                 speakLastWhenReady = true;
                 initTts();
             } else if (ttsReady) speakLastOrContinue();
@@ -910,6 +1058,7 @@ public class ChatActivity extends Activity {
                 ratePct = v;
                 Ui.prefs(ChatActivity.this).edit().putInt("rate", v).apply();
                 if (tts != null) tts.setSpeechRate(v / 100f);
+                if (nv != null) nv.setRate(v / 100f);
             }
         });
         slider(box, "Tamanho do texto", 13, 28, 1, fontSp, new Fmt() {
@@ -923,6 +1072,25 @@ public class ChatActivity extends Activity {
                 adapter.notifyDataSetChanged();
             }
         });
+
+        android.widget.Switch hi = new android.widget.Switch(this);
+        hi.setText("Destacar a palavra que está sendo lida");
+        hi.setTextColor(Ui.TEXT);
+        hi.setTextSize(15);
+        hi.setChecked(wordHi);
+        hi.setPadding(0, Ui.dp(16), 0, Ui.dp(4));
+        hi.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            public void onCheckedChanged(android.widget.CompoundButton b, boolean on) {
+                wordHi = on;
+                Ui.prefs(ChatActivity.this).edit().putBoolean("wordHi", on).apply();
+                if (!on) {
+                    h.removeCallbacksAndMessages(WORD_TOKEN);
+                    wordStart = wordEnd = -1;
+                    refreshHighlights();
+                }
+            }
+        });
+        box.addView(hi, new LinearLayout.LayoutParams(-1, -2));
 
         TextView voice = Ui.text(this, 15, Ui.ON_ACCENT, true);
         voice.setText("Escolher voz da narração");
@@ -942,6 +1110,93 @@ public class ChatActivity extends Activity {
     }
 
     private void chooseVoice() {
+        NaturalVoice.V cur = NaturalVoice.selected(this);
+        String[] opts = {"Voz natural (IA local, sem internet)" + (cur != null ? " · " + cur.label : ""),
+                "Vozes do Android" + (cur == null ? " · em uso" : "")};
+        new AlertDialog.Builder(this).setTitle("Voz da narração").setItems(opts, new DialogInterface.OnClickListener() {
+            public void onClick(DialogInterface d, int w) {
+                if (w == 0) naturalVoices();
+                else {
+                    if (Ui.prefs(ChatActivity.this).getBoolean("natural", false)) {
+                        Ui.prefs(ChatActivity.this).edit().putBoolean("natural", false).apply();
+                        resetEngine();
+                        initTts();
+                        Toast.makeText(ChatActivity.this, "Voltando à voz do Android…", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    chooseAndroidVoice();
+                }
+            }
+        }).show();
+    }
+
+    private void naturalVoices() {
+        final NaturalVoice.V[] vs = NaturalVoice.VOICES;
+        NaturalVoice.V cur = NaturalVoice.selected(this);
+        String[] names = new String[vs.length];
+        for (int i = 0; i < vs.length; i++) {
+            boolean ok = NaturalVoice.ready(this, vs[i]);
+            names[i] = vs[i].label + "\n" + (vs[i] == cur ? "✓ em uso" : ok ? "✓ baixada · toque para usar"
+                    : "baixar · cerca de " + (vs[i].mb + 1) + " MB");
+        }
+        new AlertDialog.Builder(this).setTitle("Voz natural").setItems(names, new DialogInterface.OnClickListener() {
+            public void onClick(DialogInterface d, int w) {
+                NaturalVoice.V v = vs[w];
+                if (NaturalVoice.ready(ChatActivity.this, v)) useNatural(v);
+                else downloadVoice(v);
+            }
+        }).setNegativeButton("Fechar", null).show();
+    }
+
+    private void useNatural(NaturalVoice.V v) {
+        Ui.prefs(this).edit().putBoolean("natural", true).putString("naturalVoice", v.key).apply();
+        resetEngine();
+        demoWhenReady = true;
+        Toast.makeText(this, "Carregando a voz " + v.label + "…", Toast.LENGTH_SHORT).show();
+        startNatural(v);
+    }
+
+    private void downloadVoice(final NaturalVoice.V v) {
+        if (NaturalVoice.downloading) {
+            Toast.makeText(this, "Já existe um download em andamento", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(Ui.dp(22), Ui.dp(10), Ui.dp(22), 0);
+        final TextView info = Ui.text(this, 14, Ui.TEXT, false);
+        info.setText("Baixando " + v.label + "… (use Wi-Fi)");
+        box.addView(info);
+        final ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(1000);
+        box.addView(bar);
+        final AlertDialog dlg = new AlertDialog.Builder(this).setTitle("Voz natural").setView(box)
+                .setNegativeButton("Cancelar", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        NaturalVoice.cancel = true;
+                    }
+                }).setCancelable(false).show();
+        NaturalVoice.download(this, v, new NaturalVoice.Progress() {
+            public void update(long done, long total, String error, boolean finished) {
+                if (!finished) {
+                    bar.setProgress(total > 0 ? (int) (done * 1000 / total) : 0);
+                    info.setText(String.format(Locale.US, "Baixando %s… %.1f de %.0f MB", v.label, done / 1048576.0, total / 1048576.0));
+                    return;
+                }
+                try {
+                    dlg.dismiss();
+                } catch (Exception ignored) {
+                }
+                if (error != null) {
+                    Toast.makeText(ChatActivity.this, error, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                useNatural(v);
+            }
+        });
+    }
+
+    private void chooseAndroidVoice() {
         if (tts == null || !ttsReady) {
             Toast.makeText(this, "Ative a narração (ícone do alto-falante) primeiro", Toast.LENGTH_SHORT).show();
             initTts();
@@ -1049,7 +1304,7 @@ public class ChatActivity extends Activity {
                 }
                 if (which > 2) which -= 2;
                 if (which == 0) {
-                    if (tts == null || !ttsReady) {
+                    if (!ttsReady) {
                         Toast.makeText(ChatActivity.this, "Ative a narração primeiro", Toast.LENGTH_SHORT).show();
                         return;
                     }

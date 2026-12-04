@@ -7,13 +7,14 @@ App Android que lê livros EPUB como uma conversa de chat: cada parágrafo chega
 - Leitura parágrafo a parágrafo em balões de chat, com sumário de capítulos
 - Modo automático com velocidade ajustável (palavras/min)
 - Narração com escolha de idioma e de voz (português primeiro)
-- Destaque da palavra que a voz está lendo
+- Voz natural opcional (IA local Piper, roda no celular sem internet): baixe em Configurações → Escolher voz da narração
+- Destaque da palavra que a voz está lendo, sincronizado com o áudio (pode desligar em Configurações)
 - Favoritar parágrafos e escrever opiniões; tudo reunido na tela de Favoritos, de todos os livros
 - Contador de parágrafos em cada balão (ex.: 2% · 30/600)
 - Tema claro/escuro e tamanho de texto ajustável
 
 ## Baixar
-Baixe o APK pronto na página de [Releases](https://github.com/paulor8bit/Leitor-Epub/releases/latest) e instale no Android (6.0 ou mais novo). Pode ser preciso permitir "instalar apps de fontes desconhecidas".
+Baixe o APK pronto na página de [Releases](https://github.com/paulor8bit/Leitor-Epub/releases/latest) e instale no Android 6.0 ou mais novo, em celulares de 64 bits (arm64). Pode ser preciso permitir "instalar apps de fontes desconhecidas".
 
 ## Como compilar
 O projeto não usa Android Studio nem Gradle: o `build.sh` chama direto `aapt`, `javac`, `dalvik-exchange`, `zipalign` e `apksigner`.
@@ -24,7 +25,7 @@ sudo apt install openjdk-17-jdk-headless aapt dalvik-exchange zipalign apksigner
 ./build.sh
 ```
 
-O APK fica em `build/ChatLivro.apk`.
+O APK fica em `build/ChatLivro.apk`. Na primeira compilação o `build.sh` baixa a biblioteca de voz natural ([sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 1.13.8, só arm64).
 
 ### Outros sistemas
 Instale o Android SDK (build-tools e a plataforma android-23) e aponte o `android.jar`:

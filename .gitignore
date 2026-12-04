@@ -3,3 +3,4 @@ build.log
 *.keystore
 *.apk
 build-local.sh
+third_party/
