@@ -59,6 +59,22 @@ public class ChatActivity extends Activity {
 
     private final Handler h = new Handler();
     private boolean auto, narrate, typingShown, resumeAuto;
+    private long sleepAt; // uptime when the sleep timer pauses reading; 0 = off
+    private final Runnable sleepR = new Runnable() {
+        public void run() {
+            long left = sleepAt - android.os.SystemClock.uptimeMillis();
+            if (sleepAt == 0) return;
+            if (left > 500) {
+                updateHeader();
+                h.postDelayed(this, Math.min(left, 30000));
+                return;
+            }
+            sleepAt = 0;
+            setAuto(false);
+            stopSpeaking();
+            Toast.makeText(ChatActivity.this, "Modo soneca: leitura pausada", Toast.LENGTH_LONG).show();
+        }
+    };
     private TextToSpeech tts;
     private NaturalVoice nv;
     private boolean nvLoading, demoWhenReady;
@@ -545,6 +561,7 @@ public class ChatActivity extends Activity {
         else if (auto) hint.setText(narrate ? "Automático · narrando" : "Automático · " + wpm + " palavras/min");
         else if (pos == 0) hint.setText("Toque para começar…");
         else hint.setText("Próximo parágrafo…");
+        if (sleepAt > 0 && items != null) hint.setText("💤 " + sleepLeft() + " · " + hint.getText());
     }
 
     private String currentChapter() {
@@ -929,7 +946,8 @@ public class ChatActivity extends Activity {
     // ---------------------------------------------------------------- menus
 
     private void menu(View anchor) {
-        String[] items = {"Capítulos", "Configurações", Ui.dark ? "Tema claro" : "Tema escuro", "Recomeçar do início"};
+        String[] items = {"Capítulos", "Configurações", Ui.dark ? "Tema claro" : "Tema escuro", "Recomeçar do início",
+                sleepAt > 0 ? "Modo soneca · " + sleepLeft() : "Modo soneca"};
         new AlertDialog.Builder(this).setItems(items, new DialogInterface.OnClickListener() {
             public void onClick(DialogInterface d, int w) {
                 switch (w) {
@@ -941,7 +959,39 @@ public class ChatActivity extends Activity {
                         recreate();
                         break;
                     case 3: restart(); break;
+                    case 4: sleepTimer(); break;
                 }
+            }
+        }).show();
+    }
+
+    private String sleepLeft() {
+        long ms = Math.max(0, sleepAt - android.os.SystemClock.uptimeMillis());
+        long min = (ms + 59999) / 60000;
+        return min >= 60 ? (min / 60) + " h " + (min % 60 > 0 ? (min % 60) + " min" : "") : min + " min";
+    }
+
+    private void sleepTimer() {
+        final int[] mins = {5, 10, 15, 20, 30, 45, 60, 90, 120};
+        final int extra = sleepAt > 0 ? 1 : 0;
+        String[] opts = new String[mins.length + extra];
+        if (extra == 1) opts[0] = "Desligar (faltam " + sleepLeft() + ")";
+        for (int i = 0; i < mins.length; i++)
+            opts[i + extra] = mins[i] >= 60 ? (mins[i] / 60) + (mins[i] % 60 > 0 ? " h " + mins[i] % 60 + " min" : (mins[i] == 60 ? " hora" : " horas")) : mins[i] + " minutos";
+        new AlertDialog.Builder(this).setTitle("Modo soneca: pausar a leitura depois de…").setItems(opts, new DialogInterface.OnClickListener() {
+            public void onClick(DialogInterface d, int w) {
+                h.removeCallbacks(sleepR);
+                if (w < extra) {
+                    sleepAt = 0;
+                    Toast.makeText(ChatActivity.this, "Modo soneca desligado", Toast.LENGTH_SHORT).show();
+                } else {
+                    int m = mins[w - extra];
+                    sleepAt = android.os.SystemClock.uptimeMillis() + m * 60000L;
+                    h.postDelayed(sleepR, Math.min(m * 60000L, 30000));
+                    if (!auto) setAuto(true);
+                    Toast.makeText(ChatActivity.this, "Modo soneca: a leitura pausa em " + sleepLeft(), Toast.LENGTH_SHORT).show();
+                }
+                updateHeader();
             }
         }).show();
     }

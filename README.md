@@ -9,6 +9,7 @@ App Android que lê livros EPUB como uma conversa de chat: cada parágrafo chega
 - Narração com escolha de idioma e de voz (português primeiro)
 - Voz natural opcional (IA local Piper, roda no celular sem internet): baixe em Configurações → Escolher voz da narração
 - Destaque da palavra que a voz está lendo, sincronizado com o áudio (pode desligar em Configurações)
+- Modo soneca: escolha um tempo (⋮ → Modo soneca) e a leitura automática/narração pausa sozinha
 - Favoritar parágrafos e escrever opiniões; tudo reunido na tela de Favoritos, de todos os livros
 - Contador de parágrafos em cada balão (ex.: 2% · 30/600)
 - Tema claro/escuro e tamanho de texto ajustável
