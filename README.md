@@ -7,6 +7,9 @@ App Android que lê livros EPUB como uma conversa de chat: cada parágrafo chega
 - Leitura parágrafo a parágrafo em balões de chat, com sumário de capítulos
 - Modo automático com velocidade ajustável (palavras/min)
 - Narração com escolha de idioma e de voz (português primeiro)
+- Destaque da palavra que a voz está lendo
+- Favoritar parágrafos e escrever opiniões; tudo reunido na tela de Favoritos, de todos os livros
+- Contador de parágrafos em cada balão (ex.: 2% · 30/600)
 - Tema claro/escuro e tamanho de texto ajustável
 
 ## Baixar

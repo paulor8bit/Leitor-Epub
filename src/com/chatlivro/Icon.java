@@ -12,7 +12,7 @@ import android.graphics.drawable.Drawable;
 /** Small vector icons drawn on a 24x24 grid. */
 final class Icon extends Drawable {
     static final int BACK = 0, SEND = 1, PLAY = 2, PAUSE = 3, VOLUME = 4, MUTE = 5, LIST = 6, MORE = 7,
-            PLUS = 8, SEARCH = 9, BOOK = 10, CLOSE = 11, DOWN = 12, MOON = 13, SUN = 14;
+            PLUS = 8, SEARCH = 9, BOOK = 10, CLOSE = 11, DOWN = 12, MOON = 13, SUN = 14, STAR = 15;
 
     private int type;
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -172,6 +172,18 @@ final class Icon extends Drawable {
                     line(c, 12 + (float) Math.cos(ang) * 7, 12 + (float) Math.sin(ang) * 7,
                             12 + (float) Math.cos(ang) * 9.5f, 12 + (float) Math.sin(ang) * 9.5f);
                 }
+                break;
+            case STAR:
+                path.reset();
+                for (int i = 0; i < 10; i++) {
+                    double ang = -Math.PI / 2 + Math.PI / 5 * i;
+                    float r = i % 2 == 0 ? 9.5f : 4f;
+                    float x = 12 + (float) Math.cos(ang) * r, y = 12.6f + (float) Math.sin(ang) * r;
+                    if (i == 0) path.moveTo(x, y);
+                    else path.lineTo(x, y);
+                }
+                path.close();
+                c.drawPath(path, fill);
                 break;
         }
         c.restore();

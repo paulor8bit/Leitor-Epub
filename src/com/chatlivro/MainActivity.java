@@ -98,6 +98,14 @@ public class MainActivity extends Activity {
                 recreate();
             }
         });
+        ImageView notesBtn = Ui.iconButton(this, Icon.STAR, Ui.ACCENT, 0, 11);
+        notesBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, NotesActivity.class));
+            }
+        });
+        top.addView(notesBtn, new LinearLayout.LayoutParams(Ui.dp(46), Ui.dp(46)));
         top.addView(themeBtn, new LinearLayout.LayoutParams(Ui.dp(46), Ui.dp(46)));
         col.addView(top);
 
@@ -240,6 +248,7 @@ public class MainActivity extends Activity {
                                 @Override
                                 public void onClick(DialogInterface d2, int w) {
                                     Library.delete(MainActivity.this, b);
+                                    Notes.removeBook(MainActivity.this, b.id);
                                     refresh();
                                 }
                             }).show();

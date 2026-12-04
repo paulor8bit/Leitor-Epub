@@ -20,6 +20,7 @@ import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.AbsListView;
 import android.widget.BaseAdapter;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -61,6 +62,8 @@ public class ChatActivity extends Activity {
     private TextToSpeech tts;
     private boolean ttsReady, speakLastWhenReady;
     private int gen, speakingIndex = -1, animateFrom, dirty, bubbleMaxW;
+    /** word being spoken, as offsets inside items[speakingIndex] (-1 = none) */
+    private int wordStart = -1, wordEnd = -1, chunkOffset;
     private int wpm, ratePct, fontSp;
 
     private final Runnable autoStep = new Runnable() {
@@ -384,7 +387,11 @@ public class ChatActivity extends Activity {
         list.addFooterView(buildTypingFooter(), null, false);
         adapter = new ChatAdapter();
         list.setAdapter(adapter);
-        scrollToBottom();
+        int go = getIntent().getIntExtra("goto", -1);
+        if (go >= 0 && go < pos) {
+            getIntent().removeExtra("goto");
+            list.setSelectionFromTop(go + 1, Ui.dp(80)); // +1: intro header
+        } else scrollToBottom();
         updateHeader();
         if (resumeAuto) setAuto(true);
     }
@@ -608,6 +615,15 @@ public class ChatActivity extends Activity {
                     }
                 });
             }
+
+            // UtteranceProgressListener.onRangeStart (API 26): the engine is about to say text[start, end)
+            public void onRangeStart(final String id, final int start, final int end, int frame) {
+                h.post(new Runnable() {
+                    public void run() {
+                        wordRange(id, start, end);
+                    }
+                });
+            }
         });
         if (speakLastWhenReady && narrate) {
             speakLastWhenReady = false;
@@ -615,13 +631,13 @@ public class ChatActivity extends Activity {
         }
     }
 
-    /** ids look like gen:index:isLast */
+    /** ids look like gen:index:isLast:offsetOfThisChunkInTheParagraph */
     private int[] parseId(String id) {
         if (id == null) return null;
         String[] p = id.split(":");
-        if (p.length != 3) return null;
+        if (p.length != 4) return null;
         try {
-            return new int[]{Integer.parseInt(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2])};
+            return new int[]{Integer.parseInt(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2]), Integer.parseInt(p[3])};
         } catch (Exception e) {
             return null;
         }
@@ -631,6 +647,8 @@ public class ChatActivity extends Activity {
         int[] p = parseId(id);
         if (p == null || p[0] != gen) return;
         speakingIndex = p[1];
+        chunkOffset = p[3];
+        wordStart = wordEnd = -1;
         refreshHighlights();
         keepScreen();
         updateHeader();
@@ -640,6 +658,7 @@ public class ChatActivity extends Activity {
         int[] p = parseId(id);
         if (p == null || p[0] != gen || p[2] != 1) return;
         speakingIndex = -1;
+        wordStart = wordEnd = -1;
         refreshHighlights();
         keepScreen();
         updateHeader();
@@ -658,10 +677,15 @@ public class ChatActivity extends Activity {
         for (int i = from; i < to; i++) {
             String t = items[i].substring(1);
             ArrayList<String> chunks = split(t, max);
+            int at = 0;
             for (int k = 0; k < chunks.size(); k++) {
                 boolean last = i == to - 1 && k == chunks.size() - 1;
-                tts.speak(chunks.get(k), first ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, null,
-                        gen + ":" + i + ":" + (last ? 1 : 0));
+                String c = chunks.get(k);
+                int off = t.indexOf(c, at);
+                if (off < 0) off = at;
+                at = off + c.length();
+                tts.speak(c, first ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, null,
+                        gen + ":" + i + ":" + (last ? 1 : 0) + ":" + off);
                 first = false;
             }
             if (items[i].charAt(0) == 'H' && i < to - 1) tts.playSilentUtterance(450, TextToSpeech.QUEUE_ADD, "pause");
@@ -681,10 +705,37 @@ public class ChatActivity extends Activity {
         return out;
     }
 
+    private void wordRange(String id, int start, int end) {
+        int[] p = parseId(id);
+        if (p == null || p[0] != gen || p[1] != speakingIndex || items == null) return;
+        int len = items[speakingIndex].length() - 1;
+        wordStart = Math.max(0, Math.min(len, p[3] + start));
+        wordEnd = Math.max(wordStart, Math.min(len, p[3] + end));
+        if (list == null) return;
+        for (int i = 0; i < list.getChildCount(); i++) {
+            Object tag = list.getChildAt(i).getTag();
+            if (tag instanceof Holder && ((Holder) tag).index == speakingIndex) setBubbleText((Holder) tag);
+        }
+    }
+
+    /** Paragraph text, with the word being read highlighted. */
+    private void setBubbleText(Holder hd) {
+        String body = items[hd.index].substring(1);
+        if (hd.index == speakingIndex && wordEnd > wordStart && wordEnd <= body.length()) {
+            android.text.SpannableString ss = new android.text.SpannableString(body);
+            ss.setSpan(new android.text.style.BackgroundColorSpan(Ui.dark ? 0xFF5B45C9 : 0xFFC9BCFF), wordStart, wordEnd,
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            ss.setSpan(new android.text.style.ForegroundColorSpan(Ui.dark ? 0xFFFFFFFF : 0xFF151827), wordStart, wordEnd,
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            hd.text.setText(ss);
+        } else hd.text.setText(body);
+    }
+
     private void stopSpeaking() {
         gen++;
         if (tts != null) tts.stop();
         speakingIndex = -1;
+        wordStart = wordEnd = -1;
         refreshHighlights();
         keepScreen();
         updateHeader();
@@ -720,7 +771,10 @@ public class ChatActivity extends Activity {
         if (list == null) return;
         for (int i = 0; i < list.getChildCount(); i++) {
             Object tag = list.getChildAt(i).getTag();
-            if (tag instanceof Holder) styleBubble((Holder) tag);
+            if (tag instanceof Holder) {
+                styleBubble((Holder) tag);
+                setBubbleText((Holder) tag);
+            }
         }
     }
 
@@ -976,9 +1030,24 @@ public class ChatActivity extends Activity {
 
     private void bubbleMenu(final int index) {
         final String text = items[index].substring(1);
-        String[] opts = {"Ouvir este parágrafo", "Copiar texto", "Voltar a conversa para cá"};
+        final Notes.Note cur = Notes.get(this, book.id, index);
+        final boolean fav = cur != null && cur.fav;
+        final String note = cur == null ? "" : cur.note;
+        String[] opts = {"Ouvir este parágrafo", fav ? "Remover dos favoritos" : "★ Favoritar",
+                note.isEmpty() ? "✎ Escrever opinião" : "✎ Editar opinião", "Copiar texto", "Voltar a conversa para cá"};
         new AlertDialog.Builder(this).setItems(opts, new DialogInterface.OnClickListener() {
             public void onClick(DialogInterface d, int which) {
+                if (which == 1) {
+                    Notes.put(ChatActivity.this, book.id, index, text, !fav, note);
+                    adapter.notifyDataSetChanged();
+                    Toast.makeText(ChatActivity.this, fav ? "Removido dos favoritos" : "Favoritado ★", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (which == 2) {
+                    writeOpinion(index, text, fav, note);
+                    return;
+                }
+                if (which > 2) which -= 2;
                 if (which == 0) {
                     if (tts == null || !ttsReady) {
                         Toast.makeText(ChatActivity.this, "Ative a narração primeiro", Toast.LENGTH_SHORT).show();
@@ -1006,12 +1075,40 @@ public class ChatActivity extends Activity {
         }).show();
     }
 
+    private void writeOpinion(final int index, final String text, final boolean fav, String note) {
+        final EditText e = new EditText(this);
+        e.setText(note);
+        e.setHint("O que você achou deste trecho?");
+        e.setTextColor(Ui.TEXT);
+        e.setHintTextColor(Ui.SUB);
+        e.setMinLines(3);
+        e.setGravity(Gravity.TOP);
+        e.setSelection(e.getText().length());
+        FrameLayout f = new FrameLayout(this);
+        f.setPadding(Ui.dp(20), Ui.dp(8), Ui.dp(20), 0);
+        f.addView(e);
+        AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle("Sua opinião").setView(f)
+                .setPositiveButton("Salvar", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        Notes.put(ChatActivity.this, book.id, index, text, fav, e.getText().toString());
+                        adapter.notifyDataSetChanged();
+                    }
+                }).setNegativeButton("Cancelar", null);
+        if (!note.isEmpty()) b.setNeutralButton("Apagar", new DialogInterface.OnClickListener() {
+            public void onClick(DialogInterface d, int w) {
+                Notes.put(ChatActivity.this, book.id, index, text, fav, "");
+                adapter.notifyDataSetChanged();
+            }
+        });
+        b.show();
+    }
+
     // ---------------------------------------------------------------- adapter
 
     private static final class Holder {
         int index;
         LinearLayout bubble;
-        TextView text, meta;
+        TextView text, note, meta;
     }
 
     private void styleBubble(Holder hd) {
@@ -1062,6 +1159,12 @@ public class ChatActivity extends Activity {
                     hd.text = Ui.text(ChatActivity.this, fontSp, Ui.TEXT, false);
                     hd.text.setLineSpacing(0, 1.18f);
                     hd.bubble.addView(hd.text);
+                    hd.note = Ui.text(ChatActivity.this, 14, Ui.TEXT, false);
+                    hd.note.setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.ITALIC));
+                    hd.note.setPadding(Ui.dp(10), Ui.dp(6), Ui.dp(10), Ui.dp(6));
+                    LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(-1, -2);
+                    nlp.topMargin = Ui.dp(6);
+                    hd.bubble.addView(hd.note, nlp);
                     hd.meta = Ui.text(ChatActivity.this, 11, Ui.SUB, false);
                     LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-2, -2);
                     mlp.gravity = Gravity.END;
@@ -1083,8 +1186,17 @@ public class ChatActivity extends Activity {
                 convert.setPadding(Ui.dp(12), Ui.dp(afterHeading ? 6 : 3), Ui.dp(40), Ui.dp(3));
                 hd.text.setTextSize(fontSp);
                 String body = items[p].substring(1);
-                hd.text.setText(body);
-                hd.meta.setText((int) ((p + 1) * 100L / items.length) + "%  ✓✓");
+                setBubbleText(hd);
+                Notes.Note n = Notes.get(ChatActivity.this, book.id, p);
+                if (n != null && n.note != null && !n.note.isEmpty()) {
+                    hd.note.setText("✎ " + n.note);
+                    hd.note.setBackground(Ui.round(Ui.HILITE, 10));
+                    hd.note.setTextSize(Math.max(12, fontSp - 3));
+                    hd.note.setVisibility(View.VISIBLE);
+                } else hd.note.setVisibility(View.GONE);
+                hd.meta.setText((n != null && n.fav ? "★  " : "") + (int) ((p + 1) * 100L / items.length) + "% · "
+                        + (p + 1) + "/" + items.length + "  ✓✓");
+                hd.meta.setTextColor(n != null && n.fav ? Ui.ACCENT : Ui.SUB);
                 // explicit width: wrap_content got stuck very narrow on some devices
                 int want = (int) Math.ceil(android.text.Layout.getDesiredWidth(body, hd.text.getPaint()));
                 int metaW = (int) Math.ceil(hd.meta.getPaint().measureText(hd.meta.getText().toString()));
