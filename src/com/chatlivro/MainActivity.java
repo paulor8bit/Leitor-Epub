@@ -249,6 +249,7 @@ public class MainActivity extends Activity {
                                 public void onClick(DialogInterface d2, int w) {
                                     Library.delete(MainActivity.this, b);
                                     Notes.removeBook(MainActivity.this, b.id);
+                                    Ui.prefs(MainActivity.this).edit().remove("sleepMarks_" + b.id).apply();
                                     refresh();
                                 }
                             }).show();

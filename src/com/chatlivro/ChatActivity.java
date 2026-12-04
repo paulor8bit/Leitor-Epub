@@ -60,6 +60,44 @@ public class ChatActivity extends Activity {
     private final Handler h = new Handler();
     private boolean auto, narrate, typingShown, resumeAuto;
     private long sleepAt; // uptime when the sleep timer pauses reading; 0 = off
+    private org.json.JSONObject sleepMarks; // paragraph index -> "💤 …" lines shown under that paragraph
+
+    private org.json.JSONObject marks() {
+        if (sleepMarks == null) {
+            try {
+                sleepMarks = new org.json.JSONObject(Ui.prefs(this).getString("sleepMarks_" + book.id, "{}"));
+            } catch (Exception e) {
+                sleepMarks = new org.json.JSONObject();
+            }
+        }
+        return sleepMarks;
+    }
+
+    private String markAt(int idx) {
+        return marks().optString(String.valueOf(idx), "");
+    }
+
+    /** Adds a sleep-mode line under the paragraph being read now. */
+    private void addMark(String text) {
+        int idx = speakingIndex >= 0 ? speakingIndex : pos - 1;
+        if (idx < 0) idx = 0;
+        String t = new java.text.SimpleDateFormat("HH:mm", Locale.getDefault()).format(new java.util.Date());
+        String old = markAt(idx);
+        try {
+            marks().put(String.valueOf(idx), (old.isEmpty() ? "" : old + "\n") + text.replace("%t", t));
+        } catch (Exception ignored) {
+        }
+        saveMarks();
+    }
+
+    private void saveMarks() {
+        Ui.prefs(this).edit().putString("sleepMarks_" + book.id, marks().toString()).apply();
+        if (adapter != null) adapter.notifyDataSetChanged();
+    }
+
+    private static String minLabel(int m) {
+        return m >= 60 ? (m / 60) + " h" + (m % 60 > 0 ? " " + m % 60 + " min" : "") : m + " min";
+    }
     private final Runnable sleepR = new Runnable() {
         public void run() {
             long left = sleepAt - android.os.SystemClock.uptimeMillis();
@@ -70,6 +108,7 @@ public class ChatActivity extends Activity {
                 return;
             }
             sleepAt = 0;
+            addMark("💤 Modo soneca desligado às %t · a leitura parou aqui");
             setAuto(false);
             stopSpeaking();
             Toast.makeText(ChatActivity.this, "Modo soneca: leitura pausada", Toast.LENGTH_LONG).show();
@@ -983,12 +1022,14 @@ public class ChatActivity extends Activity {
                 h.removeCallbacks(sleepR);
                 if (w < extra) {
                     sleepAt = 0;
+                    addMark("💤 Modo soneca desligado às %t (antes do tempo)");
                     Toast.makeText(ChatActivity.this, "Modo soneca desligado", Toast.LENGTH_SHORT).show();
                 } else {
                     int m = mins[w - extra];
                     sleepAt = android.os.SystemClock.uptimeMillis() + m * 60000L;
                     h.postDelayed(sleepR, Math.min(m * 60000L, 30000));
                     if (!auto) setAuto(true);
+                    addMark("💤 Modo soneca ligado às %t · " + minLabel(m));
                     Toast.makeText(ChatActivity.this, "Modo soneca: a leitura pausa em " + sleepLeft(), Toast.LENGTH_SHORT).show();
                 }
                 updateHeader();
@@ -1005,6 +1046,8 @@ public class ChatActivity extends Activity {
                         setAuto(false);
                         stopSpeaking();
                         pos = 0;
+                        sleepMarks = new org.json.JSONObject();
+                        Ui.prefs(ChatActivity.this).edit().remove("sleepMarks_" + book.id).apply();
                         animateFrom = 1;
                         adapter.notifyDataSetChanged();
                         list.setSelection(0);
@@ -1410,10 +1453,30 @@ public class ChatActivity extends Activity {
 
     // ---------------------------------------------------------------- adapter
 
+    private TextView markChip() {
+        TextView t = Ui.text(this, 12, Ui.CHIP_TEXT, true);
+        t.setGravity(Gravity.CENTER);
+        t.setLineSpacing(Ui.dp(3), 1f);
+        t.setBackground(Ui.round(Ui.CHIP, 14));
+        t.setPadding(Ui.dp(14), Ui.dp(6), Ui.dp(14), Ui.dp(6));
+        return t;
+    }
+
+    private void removeMarks(final int idx) {
+        new AlertDialog.Builder(this).setTitle("Apagar os avisos do modo soneca deste parágrafo?")
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("Apagar", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        marks().remove(String.valueOf(idx));
+                        saveMarks();
+                    }
+                }).show();
+    }
+
     private static final class Holder {
         int index;
         LinearLayout bubble;
-        TextView text, note, meta;
+        TextView text, note, meta, mark;
     }
 
     private void styleBubble(Holder hd) {
@@ -1457,6 +1520,7 @@ public class ChatActivity extends Activity {
                 if (convert == null) {
                     hd = new Holder();
                     LinearLayout row = new LinearLayout(ChatActivity.this);
+                    row.setOrientation(LinearLayout.VERTICAL);
                     hd.bubble = new LinearLayout(ChatActivity.this);
                     hd.bubble.setOrientation(LinearLayout.VERTICAL);
                     hd.bubble.setPadding(Ui.dp(13), Ui.dp(8), Ui.dp(13), Ui.dp(6));
@@ -1476,8 +1540,21 @@ public class ChatActivity extends Activity {
                     mlp.topMargin = Ui.dp(2);
                     hd.bubble.addView(hd.meta, mlp);
                     row.addView(hd.bubble, new LinearLayout.LayoutParams(-2, -2));
+                    hd.mark = markChip();
+                    LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(-2, -2);
+                    klp.gravity = Gravity.CENTER_HORIZONTAL;
+                    klp.topMargin = Ui.dp(8);
+                    klp.bottomMargin = Ui.dp(4);
+                    klp.rightMargin = -Ui.dp(28); // row has a larger right padding; keep the chip centered
+                    row.addView(hd.mark, klp);
                     row.setTag(hd);
                     final Holder fh = hd;
+                    hd.mark.setOnLongClickListener(new View.OnLongClickListener() {
+                        public boolean onLongClick(View x) {
+                            removeMarks(fh.index);
+                            return true;
+                        }
+                    });
                     hd.bubble.setOnLongClickListener(new View.OnLongClickListener() {
                         public boolean onLongClick(View x) {
                             bubbleMenu(fh.index);
@@ -1512,6 +1589,9 @@ public class ChatActivity extends Activity {
                     hd.text.setLayoutParams(tlp);
                 }
                 styleBubble(hd);
+                String mk = markAt(p);
+                hd.mark.setText(mk);
+                hd.mark.setVisibility(mk.isEmpty() ? View.GONE : View.VISIBLE);
                 v = convert;
             } else {
                 TextView chip;
@@ -1525,7 +1605,8 @@ public class ChatActivity extends Activity {
                     wrap.addView(chip, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_HORIZONTAL));
                     convert = wrap;
                 } else chip = (TextView) ((FrameLayout) convert).getChildAt(0);
-                chip.setText(type == 2 ? "Fim do livro · você leu tudo! 🎉" : items[p].substring(1));
+                String mk = type == 2 ? "" : markAt(p);
+                chip.setText((type == 2 ? "Fim do livro · você leu tudo! 🎉" : items[p].substring(1)) + (mk.isEmpty() ? "" : "\n" + mk));
                 v = convert;
             }
             if (p >= animateFrom) {
