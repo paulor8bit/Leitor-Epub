@@ -285,6 +285,9 @@ final class NaturalVoice {
     private volatile float speed = 1f;
     private volatile int epoch;
     private volatile boolean alive = true;
+    // AudioTrack is touched only by the play thread: pausing/flushing it from the UI thread while the
+    // play thread is inside write() can crash in native code. stop() just asks for a flush.
+    private volatile boolean flushReq;
     private final LinkedBlockingQueue<Item> todo = new LinkedBlockingQueue<Item>();
     private final LinkedBlockingQueue<Clip> ready = new LinkedBlockingQueue<Clip>(2);
     private AudioTrack track;
@@ -353,11 +356,7 @@ final class NaturalVoice {
         epoch++;
         todo.clear();
         ready.clear();
-        try {
-            track.pause();
-            track.flush();
-        } catch (Exception ignored) {
-        }
+        flushReq = true;
     }
 
     void shutdown() {
@@ -402,6 +401,10 @@ final class NaturalVoice {
                 c.pcm = new short[sampleRate * it.silenceMs / 1000];
             } else {
                 String speakable = it.text.trim();
+                boolean hasWord = false;
+                for (int k = 0; k < speakable.length() && !hasWord; k++)
+                    hasWord = Character.isLetterOrDigit(speakable.charAt(k));
+                if (!hasWord) speakable = ""; // e.g. "* * *": nothing to say, and the engine dislikes it
                 GeneratedAudio g = null;
                 if (speakable.length() > 0) {
                     try {
@@ -540,8 +543,16 @@ final class NaturalVoice {
         track.play();
         while (alive) {
             final Clip c;
+            if (flushReq) {
+                flushReq = false;
+                try {
+                    track.pause();
+                    track.flush();
+                } catch (Exception ignored) {
+                }
+            }
             try {
-                c = ready.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS);
+                c = ready.poll(50, java.util.concurrent.TimeUnit.MILLISECONDS);
             } catch (InterruptedException e) {
                 break;
             }

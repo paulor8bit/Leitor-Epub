@@ -145,6 +145,7 @@ public class ChatActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         Ui.init(this);
+        CrashLog.install(this);
         super.onCreate(state);
         book = Library.get(this, getIntent().getStringExtra("id"));
         if (book == null) {

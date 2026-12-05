@@ -46,10 +46,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         Ui.init(this);
+        CrashLog.install(this);
         themeDark = Ui.dark;
         super.onCreate(state);
         Ui.bars(this, Ui.BG);
         build();
+        CrashLog.check(this);
         handleIntent(getIntent());
     }
 
